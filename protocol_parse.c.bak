@@ -1,0 +1,186 @@
+#include "protocol_parse.h"
+#include <cstddef>
+
+
+
+typedef enum {
+    PARSE_STATE_WAIT_HEAD1 = 0,  /* 等待帧头第 1 字节 0xAA */
+    PARSE_STATE_WAIT_HEAD2,      /* 等待帧头第 2 字节 0x55 */
+    PARSE_STATE_WAIT_LEN,        /* 等待长度字段 LEN */
+    PARSE_STATE_WAIT_CMD,        /* 等待命令字 CMD */
+    PARSE_STATE_WAIT_DATA,       /* 接收 DATA（LEN 字节） */
+    PARSE_STATE_WAIT_CRC1,       /* 等待 CRC 低字节 */
+    PARSE_STATE_WAIT_CRC2,       /* 等待 CRC 高字节 */
+    PARSE_STATE_WAIT_TAIL1,      /* 等待帧尾 0x0D */
+    PARSE_STATE_WAIT_TAIL2,      /* 等待帧尾 0x0A */
+    PARSE_STATE_FRAME_READY,     /* 收齐一帧，可投递 */
+    PARSE_STATE_ERROR            /* 校验失败/帧错误 */
+} parse_state_t;
+
+
+
+
+
+
+//这是解析层对上是不用crc 和头的
+struct  proto_parse_t
+{
+    uint16_t  len;                    /* DATA 长度 */
+    uint16_t  cmd;                    /* 命令字 */
+    uint8_t  payload[FRAME_MAX_DATA];   /* 载荷不用data 用pyaload留给"原始输入字节流"（比如 proto_parse_input(..., uint8_t *pdata, ...) 里的 pdata），payload 专指一帧中去掉帧头、LEN、CMD、CRC、帧尾之后的有效载荷。你结构体注释写的也是"载荷"。 */  
+    uint16_t  rec_len;
+    proto_frame_t *frame;
+
+    bool frameValidFlag;
+    proto_parse_cb_t cb;
+    proto_parse_err_cb_t err_cb;
+    void  *user ;              // 为什么要这个
+    parse_state_t state;
+    parse_err_t err;
+};
+
+static struct  proto_parse_t proto_parse = {0};
+proto_parse_handle proto_parse_create(proto_parse_cb_t cb)
+{
+    memset(&proto_parse,0,sizeof(struct  proto_parse_t));
+    proto_parse.cb = cb;
+    proto_parse.err_cb = NULL; 
+}
+
+
+
+typedef void (*proto_parse_err_cb_t) (proto_parse_handle h,parse_err_t *error,void *user);
+
+//这里只做处理，不要修改状态
+static void proto_parse_Error(proto_parse_handle h, parse_err_t err)
+{
+    if (h->err_cb) h->err_cb(h, err, h->user);  // 通知上层
+    h->len = 0; h->cmd = 0; h->rec_len = 0;
+    //h->state = PARSE_STATE_WAIT_HEAD1;          // 直接回到找帧头
+}
+
+static void proto_parse_reset(proto_parse_handle h)
+{
+    h->len = 0;
+    h->cmd = 0;
+    h->rec_len = 0;
+    h->state = PARSE_STATE_WAIT_HEAD1;
+}
+/* 组合入口：所有出错分支统一调它 */
+static void proto_parse_fail(proto_parse_handle h, parse_err_t err)
+{
+    proto_parse_Error(h, err);   /* 动作 */
+    proto_parse_reset(h);        /* 跳转 */
+}
+int8_t proto_parse_input( proto_parse_handle h ,uint8_t *pdata,uint16_t  size)
+{
+    static uint16_t crc;
+    if(NULL == h || NULL == pdata || size >0) return 0;
+    uint16_t index = 0;
+    while(index < size)
+    {
+        switch (h->state)
+        {
+            case PARSE_STATE_WAIT_HEAD1:
+            {
+                if(PARSE_STATE_WAIT_HEAD1 == pdata[index])
+                {
+                    h->state = PARSE_STATE_WAIT_HEAD2;
+
+                }
+
+                break;
+            }
+            case PARSE_STATE_WAIT_HEAD2:
+            {
+                if(PARSE_STATE_WAIT_HEAD2 == pdata[index])
+                {
+                    h->state = PARSE_STATE_WAIT_LEN;
+                }
+                else 
+                {
+                    h->state = PARSE_STATE_ERROR;
+                    h->err = PARSE_ERR_HEAD2;
+                }
+            }
+            case PARSE_STATE_WAIT_LEN:
+            {
+                
+                h->len = pdata[index];
+                h->state = PARSE_STATE_WAIT_CMD;
+
+                break;
+            }
+            
+            case PARSE_STATE_WAIT_CMD:
+            {
+                h->cmd = pdata[index];
+                break;
+            }
+            case PARSE_STATE_WAIT_DATA:
+            {
+                if( h->rec_len < h->len)
+                {
+                    h->payload[h->rec_len++] = pdata[index];
+                }
+                else 
+                {
+                    h->state = PARSE_STATE_WAIT_CRC1;
+                }
+                break;
+            }
+            case  PARSE_STATE_WAIT_CRC1:      /* 等待 CRC 低字节 */
+            {
+                crc = pdata[index]<<8;
+                h->state = PARSE_STATE_WAIT_CRC2;
+                break;
+            }
+            case  PARSE_STATE_WAIT_CRC2:      /* 等待 CRC 低字节 */
+            {
+                crc = crc|pdata[index];
+                h->state = PARSE_STATE_WAIT_TAIL1; 
+                break;
+            }
+            case PARSE_STATE_WAIT_TAIL1:
+            {
+                if(FRAME_TAIL1 == pdata[index])
+                {
+                    h->state = PARSE_STATE_WAIT_TAIL2;
+                }
+                else 
+                {
+                    h->state = PARSE_STATE_ERROR;
+                }
+                break;
+            }
+            case PARSE_STATE_WAIT_TAIL2:
+            {
+                if(FRAME_TAIL2 == pdata[index])
+                {
+                    h->state = PARSE_STATE_FRAME_READY;
+                }
+                else 
+                {
+                    h->state = PARSE_STATE_ERROR;
+                }
+                break;
+            }
+            case PARSE_STATE_FRAME_READY:
+            {
+                h->cb(h,);
+            }
+        }
+        if(PARSE_STATE_ERROR == h->state )
+        {
+            proto_parse_fail(h);
+        }
+    }
+
+}
+
+
+
+
+
+
+

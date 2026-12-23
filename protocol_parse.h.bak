@@ -1,0 +1,49 @@
+
+
+
+#pragma once 
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <stdbool.h>
+#define FRAME_HEAD1      0xAA
+#define FRAME_HEAD2      0x55
+#define FRAME_TAIL1      0x0D
+#define FRAME_TAIL2      0x0A
+#define FRAME_MAX_DATA   255
+
+
+typedef enum {
+    PARSE_ERR_NONE  = 0,   /* 无错误（保留 0，便于用 if(err) 判断） */
+    PARSE_ERR_HEAD2,       /* 0xAA 后不是 0x55，帧头同步失败 */
+    PARSE_ERR_LEN,         /* LEN > FRAME_MAX_DATA，帧长非法/溢出 */
+    PARSE_ERR_CRC,         /* CRC16 校验不匹配 */
+    PARSE_ERR_TAIL1,       /* 帧尾第 1 字节不是 0x0D */
+    PARSE_ERR_TAIL2,       /* 帧尾第 2 字节不是 0x0A */
+    PARSE_ERR_TIMEOUT      /* 可选：收帧超时（需定时器支持，暂不用可删） */
+} parse_err_t;
+
+/* 完整帧结构体（内存对齐需注意，建议按字节序列化收发） */
+typedef struct {
+    uint8_t  head1;                  /* 0xAA */
+    uint8_t  head2;                  /* 0x55 */
+    uint16_t  len;                    /* 下面DATA 长度 */
+    uint16_t  cmd;                    /* 命令字 */
+    uint8_t  data[FRAME_MAX_DATA];   /* 原始数据 */
+    uint16_t crc;                    /* CRC16，小端 */
+    uint8_t  tail1;                  /* 0x0D */
+    uint8_t  tail2;                  /* 0x0A */
+} proto_frame_t;
+typedef struct  proto_parse_t* proto_parse_handle;
+typedef void (*proto_parse_cb_t) (proto_parse_handle h,proto_frame_t frame,void *user);
+
+
+
+
+
+
+typedef void (*proto_parse_err_cb_t) (proto_parse_handle h,parse_err_t *error,void *user);
+
+
+
+

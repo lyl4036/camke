@@ -1,18 +1,25 @@
-
-
-
-
-
-#pragma once 
+#pragma once
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdbool.h>
+
 #define FRAME_HEAD1      0xAA
 #define FRAME_HEAD2      0x55
 #define FRAME_TAIL1      0x0D
 #define FRAME_TAIL2      0x0A
 #define FRAME_MAX_DATA   255
+
+typedef enum {
+    PARSE_ERR_NONE  = 0,   /* 无错误（保留 0，便于用 if(err) 判断） */
+    PARSE_ERR_HEAD2,       /* 0xAA 后不是 0x55，帧头同步失败 */
+    PARSE_ERR_LEN,         /* LEN > FRAME_MAX_DATA，帧长非法/溢出 */
+    PARSE_ERR_CRC,         /* CRC16 校验不匹配 */
+    PARSE_ERR_TAIL1,       /* 帧尾第 1 字节不是 0x0D */
+    PARSE_ERR_TAIL2,       /* 帧尾第 2 字节不是 0x0A */
+    PARSE_ERR_STATE,       /* 状态机处于非法状态 */
+    PARSE_ERR_TIMEOUT      /* 可选：收帧超时（需定时器支持，暂不用可删） */
+} parse_err_t;
 
 /* 完整帧结构体（内存对齐需注意，建议按字节序列化收发） */
 typedef struct {
@@ -20,93 +27,29 @@ typedef struct {
     uint8_t  head2;                  /* 0x55 */
     uint16_t  len;                    /* DATA 长度 */
     uint16_t  cmd;                    /* 命令字 */
-    uint8_t  data[FRAME_MAX_DATA];   /* 载荷 */
+    uint8_t  data[FRAME_MAX_DATA];   /* 原始数据 */
     uint16_t crc;                    /* CRC16，小端 */
     uint8_t  tail1;                  /* 0x0D */
     uint8_t  tail2;                  /* 0x0A */
 } proto_frame_t;
+
 typedef struct  proto_parse_t* proto_parse_handle;
-typedef void (*proto_parse_cb_t) (proto_parse_handle h,proto_frame_t frame,void *user);
+/* 回调约定：帧就绪时先复位解析状态机（回到 WAIT_HEAD1）再调用 cb，
+ * 因此 cb 内可安全重入 proto_parse_input；frame 为值拷贝，不依赖 h 内部缓冲。 */
+typedef void (*proto_parse_cb_t)     (proto_parse_handle h, proto_frame_t frame, void *user);
+typedef void (*proto_parse_err_cb_t) (proto_parse_handle h, parse_err_t err, void *user);
 
+/* 创建解析实例（cb: 帧就绪回调；err_cb: 错误回调；user: 透传给两个回调的上下文） */
+proto_parse_handle proto_parse_create(proto_parse_cb_t cb);
+proto_parse_handle proto_parse_create_ex(proto_parse_cb_t cb,
+                                         proto_parse_err_cb_t err_cb,
+                                         void *user);
+void proto_parse_set_err_cb(proto_parse_handle h, proto_parse_err_cb_t err_cb, void *user);
 
-//这是解析层对上是不用crc 和头的
-struct  proto_parse_t
-{
+/* 复位解析状态机：清现场 + err 置 PARSE_ERR_NONE + 回到 WAIT_HEAD1 */
+void proto_parse_reset(proto_parse_handle h);
+parse_err_t proto_parse_get_err(proto_parse_handle h);
+const char *proto_parse_err_str(parse_err_t err);
 
-    
-
-    uint16_t  len;                    /* DATA 长度 */
-    uint16_t  cmd;                    /* 命令字 */
-    uint8_t  data[FRAME_MAX_DATA];   /* 载荷 */
-    proto_frame_t *frame;
-
-    bool frameValidFlag;
-    proto_parse_cb_t cb;
-    void  *user ; // 为什么要这个
-    parse_state_t state;
-    uint16_t index;
-
-}
-typedef enum {
-    PARSE_STATE_WAIT_HEAD1 = 0,  /* 等待帧头第 1 字节 0xAA */
-    PARSE_STATE_WAIT_HEAD2,      /* 等待帧头第 2 字节 0x55 */
-    PARSE_STATE_WAIT_LEN,        /* 等待长度字段 LEN */
-    PARSE_STATE_WAIT_CMD,        /* 等待命令字 CMD */
-    PARSE_STATE_WAIT_DATA,       /* 接收 DATA（LEN 字节） */
-    PARSE_STATE_WAIT_CRC1,       /* 等待 CRC 低字节 */
-    PARSE_STATE_WAIT_CRC2,       /* 等待 CRC 高字节 */
-    PARSE_STATE_WAIT_TAIL1,      /* 等待帧尾 0x0D */
-    PARSE_STATE_WAIT_TAIL2,      /* 等待帧尾 0x0A */
-    PARSE_STATE_FRAME_READY,     /* 收齐一帧，可投递 */
-    PARSE_STATE_ERROR            /* 校验失败/帧错误 */
-} parse_state_t;
-
-proto_parse_handle proto_parse_create(proto_parse_cb_t cb)
-{
-
-}
-
-proto_parse_input( proto_parse_handle h ,uin8_t *pdata,uint16_t  size)
-{
-    if(NULL == h || NULL == || pdata size >0) return 0;
-    uint16_t index = 0;
-    while(index < size)
-    {
-        switch (h->state)
-        {
-            case PARSE_STATE_WAIT_HEAD1:
-            {
-                if(PARSE_STATE_WAIT_HEAD1 == pdata[i])
-                {
-                    h->state = PARSE_STATE_WAIT_HEAD2;
-                }
-                break;
-            }
-            case PARSE_STATE_WAIT_HEAD2:
-            {
-                if(PARSE_STATE_WAIT_HEAD2 == pdata[i])
-                {
-                    h->state = PARSE_STATE_WAIT_LEN;
-                }
-            }
-            case PARSE_STATE_WAIT_LEN:
-            {
-                
-                
-                if(index + pdata[i] >FRAME_MAX_DATA) 
-                {
-                    break;
-                }
-                index += pdata[i];// 如何 处理越界
-                h->state = PARSE_STATE_WAIT_CMD;
-                break;
-            }
-            case PARSE_STATE_WAIT_CMD:
-            {
-                h->cmd = pdata[i];
-            }
-
-        }
-    }
-
-}
+/* 返回 0: 本批输入处理完毕；-1: 进入 PARSE_STATE_ERROR 停机态 */
+int8_t proto_parse_input(proto_parse_handle h, uint8_t *pdata, uint16_t size);
